@@ -657,19 +657,33 @@ class OrderView(APIView):
         if not request.user.is_authenticated:
             return JsonResponse({'Status': False, 'Error': 'Log in required'}, status=403)
 
-        if {'id', 'contact'}.issubset(request.data):
-            if request.data['id'].isdigit():
-                try:
-                    is_updated = Order.objects.filter(
-                        user_id=request.user.id, id=request.data['id']).update(
-                        contact_id=request.data['contact'],
-                        state='new')
-                except IntegrityError as error:
-                    print(error)
-                    return JsonResponse({'Status': False, 'Errors': 'Неправильно указаны аргументы'})
-                else:
-                    if is_updated:
-                        new_order.send(sender=self.__class__, user_id=request.user.id)
-                        return JsonResponse({'Status': True})
+        order_id = request.data.get('id')
+        contact_id = request.data.get('contact')
+        try:
+            order_id = int(order_id)
+            contact_id = int(contact_id)
+        except (TypeError, ValueError):
+            return JsonResponse({'Status': False, 'Errors': 'Укажите корректные ID корзины и контакта'})
 
-        return JsonResponse({'Status': False, 'Errors': 'Не указаны все необходимые аргументы'})
+        if order_id < 1 or contact_id < 1:
+            return JsonResponse({'Status': False, 'Errors': 'ID должны быть положительными числами'})
+
+        basket = Order.objects.filter(
+            id=order_id,
+            user=request.user,
+            state='basket',
+        ).first()
+        if basket is None:
+            return JsonResponse({'Status': False, 'Errors': 'Корзина не найдена'})
+        if not basket.ordered_items.exists():
+            return JsonResponse({'Status': False, 'Errors': 'Нельзя оформить пустую корзину'})
+
+        contact = Contact.objects.filter(id=contact_id, user=request.user).first()
+        if contact is None:
+            return JsonResponse({'Status': False, 'Errors': 'Контакт не найден'})
+
+        basket.contact = contact
+        basket.state = 'new'
+        basket.save(update_fields=['contact', 'state'])
+        new_order.send(sender=self.__class__, user_id=request.user.id)
+        return JsonResponse({'Status': True})
