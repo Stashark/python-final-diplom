@@ -16,7 +16,7 @@ from backend.models import (
 
 
 class CatalogImportError(ValueError):
-    # Ошибка структуры или содержимого файла каталога.
+# Ошибка структуры или содержимого файла каталога.
 
 
 def load_catalog(path):
