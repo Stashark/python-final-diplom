@@ -177,7 +177,7 @@ class Migration(migrations.Migration):
             options={
                 'verbose_name': 'Заказанная позиция',
                 'verbose_name_plural': 'Список заказанных позиций',
-                'constraints': [models.UniqueConstraint(fields=('order_id', 'product_info'), name='unique_order_item')],
+                'constraints': [models.UniqueConstraint(fields=('order', 'product_info'), name='unique_order_item')],
             },
         ),
         migrations.CreateModel(
