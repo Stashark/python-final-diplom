@@ -219,22 +219,36 @@ class ProductInfoView(APIView):
         query = Q(shop__state=True)
         shop_id = request.query_params.get('shop_id')
         category_id = request.query_params.get('category_id')
+        search = request.query_params.get('search', '').strip()
+
+        for parameter_name, value in (('shop_id', shop_id), ('category_id', category_id)):
+            if value:
+                try:
+                    int(value)
+                except (TypeError, ValueError):
+                    return Response(
+                        {'Status': False, 'Errors': f'Параметр {parameter_name} должен быть числом'},
+                        status=400,
+                    )
 
         if shop_id:
-            query = query & Q(shop_id=shop_id)
+            query &= Q(shop_id=shop_id)
 
         if category_id:
-            query = query & Q(product__category_id=category_id)
+            query &= Q(product__category_id=category_id)
+            if search:
+                query &= (
+                        Q(product__name__icontains=search)
+                        | Q(model__icontains=search)
+                        | Q(product__category__name__icontains=search)
+                )
 
-        # фильтруем и отбрасываем дуликаты
-        queryset = ProductInfo.objects.filter(
-            query).select_related(
-            'shop', 'product__category').prefetch_related(
-            'product_parameters__parameter').distinct()
-
+            queryset = ProductInfo.objects.filter(query).select_related(
+                'shop', 'product__category'
+            ).prefetch_related('product_parameters__parameter').distinct()
         serializer = ProductInfoSerializer(queryset, many=True)
-
         return Response(serializer.data)
+# Добавлен поиск товаров и проверка фильтров каталога
 
 
 class BasketView(APIView):
