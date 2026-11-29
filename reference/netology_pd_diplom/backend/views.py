@@ -1,4 +1,4 @@
-from distutils.util import strtobool
+import json
 from rest_framework.request import Request
 from django.contrib.auth import authenticate
 from django.contrib.auth.password_validation import validate_password
@@ -12,7 +12,6 @@ from rest_framework.authtoken.models import Token
 from rest_framework.generics import ListAPIView
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from ujson import loads as load_json
 from yaml import load as load_yaml, Loader
 
 from backend.models import Shop, Category, Product, ProductInfo, Parameter, ProductParameter, Order, OrderItem, \
@@ -23,49 +22,32 @@ from backend.signals import new_user_registered, new_order
 
 
 class RegisterAccount(APIView):
-    """
-    Для регистрации покупателей
-    """
-
-    # Регистрация методом POST
+    # Регистрация методом покупателя
 
     def post(self, request, *args, **kwargs):
-        """
-            Process a POST request and create a new user.
+        required_fields = {'first_name', 'last_name', 'email', 'password'}
+        if not required_fields.issubset(request.data):
+            return JsonResponse({
+                'Status': False,
+                'Errors': 'Не указаны все необходимые аргументы',
+            })
 
-            Args:
-                request (Request): The Django request object.
+        try:
+            validate_password(request.data['password'])
+        except ValidationError as password_error:
+            return JsonResponse({
+                'Status': False,
+                'Errors': {'password': password_error.messages},
+            })
 
-            Returns:
-                JsonResponse: The response indicating the status of the operation and any errors.
-            """
-        # проверяем обязательные аргументы
-        if {'first_name', 'last_name', 'email', 'password', 'company', 'position'}.issubset(request.data):
+        serializer = UserSerializer(data=request.data)
+        if not serializer.is_valid():
+            return JsonResponse({'Status': False, 'Errors': serializer.errors})
 
-            # проверяем пароль на сложность
-            sad = 'asd'
-            try:
-                validate_password(request.data['password'])
-            except Exception as password_error:
-                error_array = []
-                # noinspection PyTypeChecker
-                for item in password_error:
-                    error_array.append(item)
-                return JsonResponse({'Status': False, 'Errors': {'password': error_array}})
-            else:
-                # проверяем данные для уникальности имени пользователя
-
-                user_serializer = UserSerializer(data=request.data)
-                if user_serializer.is_valid():
-                    # сохраняем пользователя
-                    user = user_serializer.save()
-                    user.set_password(request.data['password'])
-                    user.save()
-                    return JsonResponse({'Status': True})
-                else:
-                    return JsonResponse({'Status': False, 'Errors': user_serializer.errors})
-
-        return JsonResponse({'Status': False, 'Errors': 'Не указаны все необходимые аргументы'})
+        user = serializer.save(username=request.data['email'])
+        user.set_password(request.data['password'])
+        user.save()
+        return JsonResponse({'Status': True})
 
 
 class ConfirmAccount(APIView):
@@ -305,32 +287,34 @@ class BasketView(APIView):
         if not request.user.is_authenticated:
             return JsonResponse({'Status': False, 'Error': 'Log in required'}, status=403)
 
-        items_sting = request.data.get('items')
-        if items_sting:
+        items = request.data.get('items')
+        if items is None:
+            return JsonResponse({'Status': False, 'Errors': 'Не указаны все необходимые аргументы'})
+
+        try:
+            items = json.loads(items) if isinstance(items, str) else items
+        except (TypeError, ValueError):
+            return JsonResponse({'Status': False, 'Errors': 'Неверный формат запроса'})
+
+        if not isinstance(items, list) or not items:
+            return JsonResponse({'Status': False, 'Errors': 'Список товаров должен быть непустым'})
+
+        basket, _ = Order.objects.get_or_create(user_id=request.user.id, state='basket')
+        objects_created = 0
+        for order_item in items:
+            if not isinstance(order_item, dict):
+                return JsonResponse({'Status': False, 'Errors': 'Каждый товар должен быть объектом'})
+            order_item = {**order_item, 'order': basket.id}
+            serializer = OrderItemSerializer(data=order_item)
+            if not serializer.is_valid():
+                return JsonResponse({'Status': False, 'Errors': serializer.errors})
             try:
-                items_dict = load_json(items_sting)
-            except ValueError:
-                return JsonResponse({'Status': False, 'Errors': 'Неверный формат запроса'})
-            else:
-                basket, _ = Order.objects.get_or_create(user_id=request.user.id, state='basket')
-                objects_created = 0
-                for order_item in items_dict:
-                    order_item.update({'order': basket.id})
-                    serializer = OrderItemSerializer(data=order_item)
-                    if serializer.is_valid():
-                        try:
-                            serializer.save()
-                        except IntegrityError as error:
-                            return JsonResponse({'Status': False, 'Errors': str(error)})
-                        else:
-                            objects_created += 1
+                serializer.save()
+            except IntegrityError as error:
+                return JsonResponse({'Status': False, 'Errors': str(error)})
+            objects_created += 1
 
-                    else:
-
-                        return JsonResponse({'Status': False, 'Errors': serializer.errors})
-
-                return JsonResponse({'Status': True, 'Создано объектов': objects_created})
-        return JsonResponse({'Status': False, 'Errors': 'Не указаны все необходимые аргументы'})
+            return JsonResponse({'Status': True, 'Создано объектов': objects_created})
 
     # удалить товары из корзины
     def delete(self, request, *args, **kwargs):
@@ -376,22 +360,42 @@ class BasketView(APIView):
         if not request.user.is_authenticated:
             return JsonResponse({'Status': False, 'Error': 'Log in required'}, status=403)
 
-        items_sting = request.data.get('items')
-        if items_sting:
-            try:
-                items_dict = load_json(items_sting)
-            except ValueError:
-                return JsonResponse({'Status': False, 'Errors': 'Неверный формат запроса'})
-            else:
-                basket, _ = Order.objects.get_or_create(user_id=request.user.id, state='basket')
-                objects_updated = 0
-                for order_item in items_dict:
-                    if type(order_item['id']) == int and type(order_item['quantity']) == int:
-                        objects_updated += OrderItem.objects.filter(order_id=basket.id, id=order_item['id']).update(
-                            quantity=order_item['quantity'])
+        items = request.data.get('items')
+        if items is None:
+            return JsonResponse({'Status': False, 'Errors': 'Не указаны все необходимые аргументы'})
 
-                return JsonResponse({'Status': True, 'Обновлено объектов': objects_updated})
-        return JsonResponse({'Status': False, 'Errors': 'Не указаны все необходимые аргументы'})
+        try:
+            items = json.loads(items) if isinstance(items, str) else items
+        except (TypeError, ValueError):
+            return JsonResponse({'Status': False, 'Errors': 'Неверный формат запроса'})
+
+        if not isinstance(items, list) or not items:
+            return JsonResponse({'Status': False, 'Errors': 'Список товаров должен быть непустым'})
+
+        for item in items:
+            if not isinstance(item, dict) or not {'id', 'quantity'}.issubset(item):
+                return JsonResponse({'Status': False, 'Errors': 'Укажите id товара и количество'})
+            if (
+                    isinstance(item['id'], bool)
+                    or not str(item['id']).isdigit()
+                    or isinstance(item['quantity'], bool)
+                    or not str(item['quantity']).isdigit()
+                    or int(item['quantity']) < 1
+            ):
+                return JsonResponse({'Status': False, 'Errors': 'ID и количество должны быть положительными числами'})
+
+        basket = Order.objects.filter(user_id=request.user.id, state='basket').first()
+        if basket is None:
+            return JsonResponse({'Status': True, 'Обновлено объектов': 0})
+
+        objects_updated = 0
+        for item in items:
+            objects_updated += OrderItem.objects.filter(
+                order=basket,
+                id=int(item['id']),
+            ).update(quantity=int(item['quantity']))
+
+        return JsonResponse({'Status': True, 'Обновлено объектов': objects_updated})
 
 
 class PartnerUpdate(APIView):
@@ -508,14 +512,25 @@ class PartnerState(APIView):
         if request.user.type != 'shop':
             return JsonResponse({'Status': False, 'Error': 'Только для магазинов'}, status=403)
         state = request.data.get('state')
-        if state:
-            try:
-                Shop.objects.filter(user_id=request.user.id).update(state=strtobool(state))
-                return JsonResponse({'Status': True})
-            except ValueError as error:
-                return JsonResponse({'Status': False, 'Errors': str(error)})
+        if state is None:
+            return JsonResponse({'Status': False, 'Errors': 'Не указаны все необходимые аргументы'})
 
-        return JsonResponse({'Status': False, 'Errors': 'Не указаны все необходимые аргументы'})
+        state_values = {
+            '1': True,
+            'true': True,
+            'yes': True,
+            'on': True,
+            '0': False,
+            'false': False,
+            'no': False,
+            'off': False,
+        }
+        normalized_state = str(state).strip().lower()
+        if normalized_state not in state_values:
+            return JsonResponse({'Status': False, 'Errors': 'Некорректное значение статуса'})
+
+        Shop.objects.filter(user_id=request.user.id).update(state=state_values[normalized_state])
+        return JsonResponse({'Status': True})
 
 
 class PartnerOrders(APIView):
