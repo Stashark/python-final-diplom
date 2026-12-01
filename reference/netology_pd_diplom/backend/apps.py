@@ -9,3 +9,5 @@ class BackendConfig(AppConfig):
         """
         импортируем сигналы
         """
+        from . import signals
+        # Подключаем обработчики сигналов при запуске приложения.
