@@ -8,22 +8,23 @@ from django.db import IntegrityError
 from django.db.models import Q, Sum, F
 from django.http import JsonResponse
 from requests import get
+from requests.exceptions import RequestException
 from rest_framework.authtoken.models import Token
 from rest_framework.generics import ListAPIView
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from yaml import load as load_yaml, Loader
+import yaml
 
-from backend.models import Shop, Category, Product, ProductInfo, Parameter, ProductParameter, Order, OrderItem, \
+from backend.models import Shop, Category, ProductInfo, Order, OrderItem, \
     Contact, ConfirmEmailToken
 from backend.serializers import UserSerializer, CategorySerializer, ShopSerializer, ProductInfoSerializer, \
     OrderItemSerializer, OrderSerializer, ContactSerializer
 from backend.signals import new_user_registered, new_order
+from backend.importer import CatalogImportError, import_catalog_data
 
 
 class RegisterAccount(APIView):
     # Регистрация методом покупателя
-
     def post(self, request, *args, **kwargs):
         required_fields = {'first_name', 'last_name', 'email', 'password'}
         if not required_fields.issubset(request.data):
@@ -44,7 +45,8 @@ class RegisterAccount(APIView):
         if not serializer.is_valid():
             return JsonResponse({'Status': False, 'Errors': serializer.errors})
 
-        user = serializer.save(username=request.data['email'])
+        # До подтверждения адреса пользователь остаётся неактивным.
+        user = serializer.save(username=request.data['email'], is_active=False)
         user.set_password(request.data['password'])
         user.save()
         return JsonResponse({'Status': True})
@@ -440,42 +442,24 @@ class PartnerUpdate(APIView):
             return JsonResponse({'Status': False, 'Error': 'Только для магазинов'}, status=403)
 
         url = request.data.get('url')
-        if url:
-            validate_url = URLValidator()
-            try:
-                validate_url(url)
-            except ValidationError as e:
-                return JsonResponse({'Status': False, 'Error': str(e)})
-            else:
-                stream = get(url).content
+        if not url:
+            return JsonResponse({'Status': False, 'Errors': 'Не указана ссылка на каталог'})
 
-                data = load_yaml(stream, Loader=Loader)
+        try:
+            URLValidator()(url)
+            response = get(url, timeout=15)
+            response.raise_for_status()
+            # Для файла по ссылке используем тот же импортёр, что и для YAML-команды.
+            catalog_data = yaml.safe_load(response.content)
+            result = import_catalog_data(catalog_data, shop_user=request.user)
+        except ValidationError as error:
+            return JsonResponse({'Status': False, 'Errors': str(error)}, status=400)
+        except (yaml.YAMLError, CatalogImportError, ValueError) as error:
+            return JsonResponse({'Status': False, 'Errors': str(error)}, status=400)
+        except RequestException as error:
+            return JsonResponse({'Status': False, 'Errors': f'Не удалось скачать каталог: {error}'}, status=400)
 
-                shop, _ = Shop.objects.get_or_create(name=data['shop'], user_id=request.user.id)
-                for category in data['categories']:
-                    category_object, _ = Category.objects.get_or_create(id=category['id'], name=category['name'])
-                    category_object.shops.add(shop.id)
-                    category_object.save()
-                ProductInfo.objects.filter(shop_id=shop.id).delete()
-                for item in data['goods']:
-                    product, _ = Product.objects.get_or_create(name=item['name'], category_id=item['category'])
-
-                    product_info = ProductInfo.objects.create(product_id=product.id,
-                                                              external_id=item['id'],
-                                                              model=item['model'],
-                                                              price=item['price'],
-                                                              price_rrc=item['price_rrc'],
-                                                              quantity=item['quantity'],
-                                                              shop_id=shop.id)
-                    for name, value in item['parameters'].items():
-                        parameter_object, _ = Parameter.objects.get_or_create(name=name)
-                        ProductParameter.objects.create(product_info_id=product_info.id,
-                                                        parameter_id=parameter_object.id,
-                                                        value=value)
-
-                return JsonResponse({'Status': True})
-
-        return JsonResponse({'Status': False, 'Errors': 'Не указаны все необходимые аргументы'})
+        return JsonResponse({'Status': True, 'Импортировано': result})
 
 
 class PartnerState(APIView):
@@ -604,6 +588,7 @@ class ContactView(APIView):
         serializer = ContactSerializer(data=contact_data)
         if not serializer.is_valid():
             return JsonResponse({'Status': False, 'Errors': serializer.errors})
+
         serializer.save()
         return JsonResponse({'Status': True})
 
@@ -646,7 +631,6 @@ class ContactView(APIView):
         if not serializer.is_valid():
             return JsonResponse({'Status': False, 'Errors': serializer.errors})
 
-        return JsonResponse({'Status': False, 'Errors': 'Не указаны все необходимые аргументы'})
         serializer.save()
         return JsonResponse({'Status': True})
 
