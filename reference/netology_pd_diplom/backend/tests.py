@@ -1,5 +1,6 @@
 from django.core import mail
 from django.test import TestCase, override_settings
+from django.urls import reverse
 from unittest.mock import Mock, patch
 
 from rest_framework.test import APIClient
@@ -172,3 +173,25 @@ goods:
         )
         self.assertTrue(repeated_response.json()["Status"], repeated_response.content)
         self.assertEqual(ProductInfo.objects.filter(shop__name="Тестовый поставщик").count(), 1)
+
+
+class AdminPanelTests(TestCase):
+    def test_staff_can_open_order_and_catalog_admin_pages(self):
+        admin_user = User.objects.create_superuser(
+            email="admin@example.com",
+            password="A-Strong-Password-938!",
+        )
+        self.client.force_login(admin_user)
+
+        # Проверяем, что основные разделы админки открываются для администратора.
+        admin_pages = (
+            "admin:backend_order_changelist",
+            "admin:backend_order_add",
+            "admin:backend_productinfo_changelist",
+            "admin:backend_shop_changelist",
+            "admin:backend_category_changelist",
+        )
+        for page_name in admin_pages:
+            with self.subTest(page=page_name):
+                response = self.client.get(reverse(page_name))
+                self.assertEqual(response.status_code, 200)
