@@ -7,7 +7,10 @@ from rest_framework.test import APIClient
 from backend.models import Category, ConfirmEmailToken, Contact, Order, Product, ProductInfo, Shop, User
 
 
-@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+@override_settings(
+    EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+    ORDER_ADMIN_EMAIL="admin@example.com",
+)
 class CustomerOrderFlowTests(TestCase):
     """Проверяет основной путь покупателя от регистрации до получения заказа."""
 
@@ -108,7 +111,10 @@ class CustomerOrderFlowTests(TestCase):
         basket.refresh_from_db()
         self.assertEqual(basket.state, "new")
         self.assertEqual(basket.contact_id, contact.id)
-        self.assertEqual(len(mail.outbox), 2)
+        self.assertEqual(len(mail.outbox), 3)
+        self.assertEqual(mail.outbox[1].to, [self.email])
+        self.assertEqual(mail.outbox[2].to, ["admin@example.com"])
+        self.assertIn("Телефон 1", mail.outbox[2].body)
 
         response = self.client.get("/api/v1/order")
         self.assertEqual(response.status_code, 200)
