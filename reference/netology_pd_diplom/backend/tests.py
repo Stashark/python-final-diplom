@@ -1,5 +1,7 @@
 from django.core import mail
 from django.test import TestCase, override_settings
+from unittest.mock import Mock, patch
+
 from rest_framework.test import APIClient
 
 from backend.models import Category, ConfirmEmailToken, Contact, Order, Product, ProductInfo, Shop, User
@@ -112,3 +114,55 @@ class CustomerOrderFlowTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(response.json()), 1)
         self.assertEqual(len(response.json()[0]["ordered_items"]), 2)
+
+    @patch("backend.views.get")
+    def test_supplier_api_uses_shared_catalog_importer(self, mocked_get):
+        supplier = User.objects.create_user(
+            email="supplier@example.com",
+            password=self.password,
+            username="supplier",
+            type="shop",
+            is_active=True,
+        )
+        catalog_yaml = """
+shop: Тестовый поставщик
+categories:
+  - id: 91001
+    name: Тестовая категория
+
+goods:
+  - id: 91002
+    category: 91001
+    model: demo-model
+    name: Тестовый товар
+    price: 100
+    price_rrc: 120
+    quantity: 5
+    parameters:
+      Цвет: синий
+"""
+        response_mock = Mock()
+        response_mock.content = catalog_yaml.encode("utf-8")
+        mocked_get.return_value = response_mock
+
+        self.client.force_authenticate(user=supplier)
+        response = self.client.post(
+            "/api/v1/partner/update",
+            {"url": "https://supplier.example/catalog.yaml"},
+            format="json",
+        )
+        self.assertTrue(response.json()["Status"], response.content)
+        self.assertEqual(ProductInfo.objects.filter(shop__name="Тестовый поставщик").count(), 1)
+        self.assertEqual(
+            ProductInfo.objects.get(shop__name="Тестовый поставщик").product_parameters.count(),
+            1,
+        )
+
+        # Повторная загрузка обновляет предложение, а не создаёт копию.
+        repeated_response = self.client.post(
+            "/api/v1/partner/update",
+            {"url": "https://supplier.example/catalog.yaml"},
+            format="json",
+        )
+        self.assertTrue(repeated_response.json()["Status"], repeated_response.content)
+        self.assertEqual(ProductInfo.objects.filter(shop__name="Тестовый поставщик").count(), 1)
