@@ -683,5 +683,5 @@ class OrderView(APIView):
         basket.contact = contact
         basket.state = 'new'
         basket.save(update_fields=['contact', 'state'])
-        new_order.send(sender=self.__class__, user_id=request.user.id)
+        new_order.send(sender=self.__class__, user_id=request.user.id, order_id=basket.id)
         return JsonResponse({'Status': True})
