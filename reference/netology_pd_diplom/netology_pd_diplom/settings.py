@@ -33,8 +33,8 @@ if not SECRET_KEY:
 
 ALLOWED_HOSTS = os.getenv(
     "DJANGO_ALLOWED_HOSTS",
-        "*" if DEBUG else "",
-    ).split(",")
+    "*" if DEBUG else "",
+).split(",")
 
 # Application definition
 
@@ -145,6 +145,8 @@ EMAIL_PORT = int(os.getenv("EMAIL_PORT", "587"))
 EMAIL_USE_TLS = os.getenv("EMAIL_USE_TLS", "false").lower() == "true"
 EMAIL_USE_SSL = os.getenv("EMAIL_USE_SSL", "false").lower() == "true"
 SERVER_EMAIL = os.getenv("SERVER_EMAIL", EMAIL_HOST_USER)
+# Адрес администратора для отправки сведений о подтверждённом заказе.
+ORDER_ADMIN_EMAIL = os.getenv("ORDER_ADMIN_EMAIL", "")
 
 REST_FRAMEWORK = {
     'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
