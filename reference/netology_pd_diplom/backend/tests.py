@@ -1,5 +1,5 @@
 from django.core import mail
-from django.test import TestCase, override_settings
+from django.test import RequestFactory, TestCase, override_settings
 from django.urls import reverse
 from unittest.mock import Mock, patch
 
@@ -175,6 +175,7 @@ goods:
         self.assertEqual(ProductInfo.objects.filter(shop__name="Тестовый поставщик").count(), 1)
 
 
+@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
 class AdminPanelTests(TestCase):
     def test_staff_can_open_order_and_catalog_admin_pages(self):
         admin_user = User.objects.create_superuser(
@@ -195,3 +196,30 @@ class AdminPanelTests(TestCase):
             with self.subTest(page=page_name):
                 response = self.client.get(reverse(page_name))
                 self.assertEqual(response.status_code, 200)
+
+    def test_changing_order_status_emails_the_customer(self):
+        from django.contrib import admin
+
+        user = User.objects.create_user(
+            email="order-owner@example.com",
+            password="A-Strong-Password-938!",
+            username="order-owner",
+            is_active=True,
+        )
+        contact = Contact.objects.create(
+            user=user,
+            city="Хабаровск",
+            street="Ленина",
+            phone="+79990000000",
+        )
+        order = Order.objects.create(user=user, contact=contact, state="new")
+        order.state = "delivered"
+        model_admin = admin.site._registry[Order]
+
+        # Письмо должно отправиться после фиксации изменения статуса.
+        with self.captureOnCommitCallbacks(execute=True):
+            model_admin.save_model(RequestFactory().post("/admin/"), order, form=None, change=True)
+
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, [user.email])
+        self.assertIn("Доставлен", mail.outbox[0].body)
