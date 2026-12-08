@@ -7,9 +7,15 @@ from django.dispatch import receiver, Signal
 from django_rest_passwordreset.signals import reset_password_token_created
 
 from backend.models import ConfirmEmailToken, Order, User
+from backend.tasks import send_email
 
 new_user_registered = Signal()
 new_order = Signal()
+
+
+def queue_email(subject, body, recipients):
+    """Ставит отправку письма в фоновую очередь Celery."""
+    send_email.delay(subject, body, recipients)
 
 
 @receiver(reset_password_token_created)
@@ -21,7 +27,7 @@ def password_reset_token_created(sender, instance, reset_password_token, **kwarg
         from_email=settings.EMAIL_HOST_USER,
         to=[reset_password_token.user.email],
     )
-    message.send()
+    queue_email(message.subject, message.body, message.to)
 
 
 @receiver(post_save, sender=User)
@@ -35,7 +41,7 @@ def new_user_registered_signal(sender: Type[User], instance: User, created: bool
             from_email=settings.EMAIL_HOST_USER,
             to=[instance.email],
         )
-        message.send()
+        queue_email(message.subject, message.body, message.to)
 
 
 @receiver(new_order)
@@ -51,7 +57,7 @@ def new_order_signal(user_id, order_id, **kwargs):
         item.quantity * item.product_info.price
         for item in order.ordered_items.select_related("product_info")
     )
-    # Формируем единый перечень позиций для письма покупателю и администраторам.
+    # Собираем данные заказа один раз для письма покупателю и администраторам.
     invoice = (
         f"Заказ №{order.id}\n"
         f"Покупатель: {user.get_full_name()} ({user.email})\n"
@@ -60,20 +66,16 @@ def new_order_signal(user_id, order_id, **kwargs):
         + f"\n\nИтого: {total} руб."
     )
 
-    customer_message = EmailMultiAlternatives(
-        subject=f"Подтверждение заказа №{order.id}",
-        body=f"Ваш заказ принят.\n\n{invoice}",
-        from_email=settings.EMAIL_HOST_USER,
-        to=[user.email],
+    queue_email(
+        f"Подтверждение заказа №{order.id}",
+        f"Ваш заказ принят.\n\n{invoice}",
+        [user.email],
     )
-    customer_message.send()
 
     admin_email = getattr(settings, "ORDER_ADMIN_EMAIL", "").strip()
     if admin_email:
-        admin_message = EmailMultiAlternatives(
-            subject=f"Накладная по заказу №{order.id}",
-            body=invoice,
-            from_email=settings.EMAIL_HOST_USER,
-            to=[admin_email],
+        queue_email(
+            f"Накладная по заказу №{order.id}",
+            invoice,
+            [admin_email],
         )
-        admin_message.send()
