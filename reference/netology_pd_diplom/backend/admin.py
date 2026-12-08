@@ -1,5 +1,8 @@
+from django.conf import settings
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin
+from django.core.mail import EmailMultiAlternatives
+from django.db import transaction
 
 from backend.models import (
     Category,
@@ -22,12 +25,12 @@ class CustomUserAdmin(UserAdmin):
 
     model = User
     fieldsets = (
-        (None, {"fields": ("email", "password", "type")} ),
-        ("Личные данные", {"fields": ("first_name", "last_name", "company", "position")} ),
+        (None, {"fields": ("email", "password", "type")}),
+        ("Личные данные", {"fields": ("first_name", "last_name", "company", "position")}),
         ("Права доступа", {
             "fields": ("is_active", "is_staff", "is_superuser", "groups", "user_permissions"),
         }),
-        ("Даты", {"fields": ("last_login", "date_joined")} ),
+        ("Даты", {"fields": ("last_login", "date_joined")}),
     )
     list_display = ("email", "first_name", "last_name", "type", "is_active", "is_staff")
     list_filter = ("type", "is_active", "is_staff")
@@ -93,6 +96,29 @@ class OrderAdmin(admin.ModelAdmin):
     readonly_fields = ("dt",)
     list_select_related = ("user", "contact")
     inlines = (OrderItemInline,)
+
+    def save_model(self, request, obj, form, change):
+        previous_state = None
+        if change:
+            previous_state = Order.objects.get(pk=obj.pk).state
+
+        super().save_model(request, obj, form, change)
+
+        if change and previous_state != obj.state:
+            # Уведомляем покупателя только после успешного сохранения нового статуса.
+            transaction.on_commit(lambda: self._send_status_email(obj))
+
+    @staticmethod
+    def _send_status_email(order):
+        if not order.user.email:
+            return
+        message = EmailMultiAlternatives(
+            subject=f"Изменён статус заказа №{order.id}",
+            body=f"Статус вашего заказа изменён: {order.get_state_display()}.",
+            from_email=settings.EMAIL_HOST_USER,
+            to=[order.user.email],
+        )
+        message.send()
 
 
 @admin.register(OrderItem)
