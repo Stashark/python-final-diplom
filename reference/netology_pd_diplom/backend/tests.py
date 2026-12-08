@@ -16,6 +16,17 @@ class CustomerOrderFlowTests(TestCase):
     """Проверяет основной путь покупателя от регистрации до получения заказа."""
 
     def setUp(self):
+        from backend.tasks import send_email
+
+        # Выполняем отправку письма сразу, чтобы для тестов не требовался брокер.
+        email_task_patch = patch(
+            "backend.signals.send_email.delay",
+            side_effect=lambda subject, body, recipients: send_email.run(
+                subject, body, recipients
+            ),
+        )
+        email_task_patch.start()
+        self.addCleanup(email_task_patch.stop)
         self.client = APIClient()
         self.password = "A-Strong-Password-938!"
         self.email = "buyer@example.com"
@@ -196,6 +207,24 @@ class AdminPanelTests(TestCase):
             with self.subTest(page=page_name):
                 response = self.client.get(reverse(page_name))
                 self.assertEqual(response.status_code, 200)
+
+    @patch("backend.tasks.do_import.delay")
+    def test_admin_can_start_catalog_import_task(self, mocked_delay):
+        mocked_delay.return_value = Mock(id="test-task-id")
+        admin_user = User.objects.create_superuser(
+            email="celery-admin@example.com",
+            password="A-Strong-Password-938!",
+        )
+        self.client.force_login(admin_user)
+
+        response = self.client.post(
+            reverse("admin:backend_shop_import_catalog"),
+            {"filename": "shop1.yaml"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["Status"])
+        mocked_delay.assert_called_once()
+        self.assertTrue(mocked_delay.call_args.args[0].endswith("data/shop1.yaml"))
 
     def test_changing_order_status_emails_the_customer(self):
         from django.contrib import admin
