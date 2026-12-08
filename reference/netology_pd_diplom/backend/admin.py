@@ -3,6 +3,8 @@ from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin
 from django.core.mail import EmailMultiAlternatives
 from django.db import transaction
+from django.http import JsonResponse
+from django.urls import path
 
 from backend.models import (
     Category,
@@ -25,12 +27,12 @@ class CustomUserAdmin(UserAdmin):
 
     model = User
     fieldsets = (
-        (None, {"fields": ("email", "password", "type")}),
-        ("Личные данные", {"fields": ("first_name", "last_name", "company", "position")}),
+        (None, {"fields": ("email", "password", "type")} ),
+        ("Личные данные", {"fields": ("first_name", "last_name", "company", "position")} ),
         ("Права доступа", {
             "fields": ("is_active", "is_staff", "is_superuser", "groups", "user_permissions"),
         }),
-        ("Даты", {"fields": ("last_login", "date_joined")}),
+        ("Даты", {"fields": ("last_login", "date_joined")} ),
     )
     list_display = ("email", "first_name", "last_name", "type", "is_active", "is_staff")
     list_filter = ("type", "is_active", "is_staff")
@@ -43,6 +45,39 @@ class ShopAdmin(admin.ModelAdmin):
     list_display = ("name", "user", "state", "url")
     list_filter = ("state",)
     search_fields = ("name", "user__email")
+
+    def get_urls(self):
+        urls = super().get_urls()
+        custom_urls = [
+            path(
+                "import-catalog/",
+                self.admin_site.admin_view(self.import_catalog_view),
+                name="backend_shop_import_catalog",
+            ),
+        ]
+        return custom_urls + urls
+
+    def import_catalog_view(self, request):
+        from pathlib import Path
+
+        from backend.tasks import do_import
+
+        if request.method != "POST":
+            return JsonResponse({"Status": False, "Error": "Используйте POST-запрос"}, status=405)
+
+        # Разрешаем запускать импорт только для YAML-файла из общей папки data.
+        filename = request.POST.get("filename", "")
+        if not filename or Path(filename).name != filename or not filename.endswith(".yaml"):
+            return JsonResponse({"Status": False, "Error": "Укажите имя YAML-файла"}, status=400)
+
+        project_root = Path(__file__).resolve().parents[3]
+        catalog_path = (project_root / "data" / filename).resolve()
+        data_directory = (project_root / "data").resolve()
+        if catalog_path.parent != data_directory or not catalog_path.is_file():
+            return JsonResponse({"Status": False, "Error": "Файл каталога не найден"}, status=404)
+
+        task = do_import.delay(str(catalog_path))
+        return JsonResponse({"Status": True, "Task": task.id})
 
 
 @admin.register(Category)
